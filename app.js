@@ -196,12 +196,31 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const { error } = await sb.auth.signInWithOtp({ email: $('email').value.trim(), options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname } });
-  $('loginMsg').textContent = error ? 'Não foi possível enviar: ' + error.message : 'Vê o teu email e abre o link neste aparelho.';
+  const email = $('email').value.trim(), password = $('password').value;
+  if (password) {
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    $('loginMsg').textContent = error ? 'Não entrou: ' + (error.message === 'Invalid login credentials' ? 'email ou password errados.' : error.message) : '';
+    return;
+  }
+  const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname } });
+  $('loginMsg').textContent = error
+    ? 'Não foi possível enviar: ' + (/rate limit/i.test(error.message) ? 'demasiados emails pedidos. Espera uma hora ou entra com a password.' : error.message)
+    : 'Vê o teu email e abre o link mais recente.';
 });
 
+// Erros que o Supabase devolve no link (ex.: link expirado ou já usado).
+function linkError() {
+  const p = new URLSearchParams(location.hash.slice(1) || location.search);
+  const code = p.get('error_code'), desc = p.get('error_description');
+  if (!code && !desc) return '';
+  history.replaceState(null, '', location.pathname);
+  return code === 'otp_expired' ? 'O link expirou ou já foi usado. Pede um novo (uma vez só) ou entra com a password.' : 'O link não funcionou: ' + (desc ?? code);
+}
+
 async function start() {
+  const err = linkError();
   const { data } = await sb.auth.getSession();
+  if (err) $('loginMsg').textContent = err;
   $('loading').hidden = true;
   if (!data.session) { $('login').hidden = false; return; }
   $('app').hidden = false;
