@@ -34,7 +34,8 @@ async function load() {
   const timer = setTimeout(() => showError('Está a demorar a carregar. Verifica a ligação à internet.'), 10000);
   try {
     const q = (t, order) => sb.from(t).select('*').order(order);
-    const res = await Promise.all([q('areas', 'sort'), q('tasks', 'created_at'), q('deliveries', 'due_date'), q('ideas', 'created_at'),
+    const since = new Date(Date.now() - 30 * 864e5).toISOString();
+    const res = await Promise.all([q('areas', 'sort'), q('tasks', 'created_at').or(`done.eq.false,delivery_id.not.is.null,done_at.gte."${since}"`), q('deliveries', 'due_date'), q('ideas', 'created_at'),
       sb.from('days').select('*').order('date', { ascending: false }).limit(3)]);
     const bad = res.find((r) => r.error);
     if (bad) throw bad.error;
@@ -48,8 +49,8 @@ async function load() {
 
 async function write(op) {
   const { error } = await op;
-  if (error) showError('Não guardou: ' + error.message);
   await load();
+  if (error) showError('Não guardou: ' + error.message); // depois do load, para não ser apagado
 }
 const insert = (t, row) => write(sb.from(t).insert(snake(row)));
 const update = (t, id, patch) => write(sb.from(t).update(snake(patch)).eq('id', id));
@@ -64,8 +65,20 @@ function taskRow(t, { big = false } = {}) {
   const meta = el('div', { class: 'meta' }, dot(t.areaId), areaName(t.areaId),
     d ? ` · ${d.title} · entrega ${ddmm(d.dueDate)} · passo ${t.stepIndex + 1}/${p.total}` : '',
     t.estimateMin ? ` · ~${t.estimateMin} min` : '', !d && t.due ? ` · até ${ddmm(t.due)}` : '');
-  if (big) return el('div', { class: 'main' + (t.done ? ' done' : '') }, el('div', { class: 'row' }, box, el('div', { class: 'grow' }, meta, el('div', { class: 't', text: t.title, style: t.done ? 'text-decoration:line-through;color:#7b766c' : '' }))));
-  return el('li', { class: t.done ? 'done' : '' }, box, el('div', { class: 'grow' }, el('div', { class: 't', text: t.title }), meta));
+  const actions = taskActions(t);
+  if (big) return el('div', { class: 'main' + (t.done ? ' done' : '') }, el('div', { class: 'row' }, box, el('div', { class: 'grow' }, meta, el('div', { class: 't', text: t.title, style: t.done ? 'text-decoration:line-through;color:#7b766c' : '' }), actions)));
+  return el('li', { class: t.done ? 'done' : '' }, box, el('div', { class: 'grow' }, el('div', { class: 't', text: t.title }), meta, actions));
+}
+
+// Mudar o dia, marcar/desmarcar principal e apagar (os passos apagam-se em Entregas).
+function taskActions(t) {
+  return el('details', { class: 'meta' }, el('summary', { text: 'mudar' }),
+    el('div', { class: 'row', style: 'margin-top:6px' },
+      el('label', { class: 'row' }, 'Dia ', el('input', { type: 'date', value: t.scheduledFor ?? '', 'aria-label': 'Dia',
+        onchange: (e) => update('tasks', t.id, { scheduledFor: e.target.value || null, isMain: e.target.value ? t.isMain : false }) })),
+      el('button', { class: 'ghost', text: 'Sem dia', onclick: () => update('tasks', t.id, { scheduledFor: null, isMain: false }) }),
+      el('button', { class: 'ghost', text: t.isMain ? 'Deixar de ser principal' : 'Tornar principal', onclick: () => update('tasks', t.id, { isMain: !t.isMain }) }),
+      t.origin !== 'step' ? el('button', { class: 'ghost', text: 'Apagar', onclick: () => confirm(`Apagar «${t.title}»?`) && remove('tasks', t.id) }) : null));
 }
 
 function renderHoje() {
@@ -123,7 +136,10 @@ function renderEntregas() {
         el('div', {}, el('div', { style: 'font-weight:650', text: d.title }), el('div', { class: 'meta' }, dot(d.areaId), `${areaName(d.areaId)} · entrega ${ddmm(d.dueDate)} · ${p.done}/${p.total} passos`)),
         el('button', { class: 'ghost', text: S.openDelivery === d.id ? 'Fechar' : 'Abrir', onclick: () => { S.openDelivery = S.openDelivery === d.id ? null : d.id; render(); } })),
       el('div', { class: 'bar' }, el('i', { style: `width:${p.total ? Math.round(100 * p.done / p.total) : 0}%` })));
-    if (S.openDelivery === d.id) card.append(stepsEditor(d));
+    if (S.openDelivery === d.id) card.append(el('div', { class: 'row', style: 'margin:6px 0' },
+      el('input', { type: 'text', value: d.title, 'aria-label': 'Título da entrega', class: 'grow', style: 'font:inherit;padding:6px;border:1px solid var(--line);border-radius:8px', onchange: (e) => e.target.value.trim() && update('deliveries', d.id, { title: e.target.value.trim() }) }),
+      el('label', { class: 'meta row' }, 'Entrega ', el('input', { type: 'date', value: d.dueDate, 'aria-label': 'Data de entrega', onchange: (e) => e.target.value && update('deliveries', d.id, { dueDate: e.target.value }) })),
+      areaSelectFor(d)), stepsEditor(d));
     root.append(card);
   }
   root.append(el('form', { class: 'add', onsubmit: (e) => {
@@ -132,6 +148,12 @@ function renderEntregas() {
   } }, el('input', { type: 'text', name: 'title', placeholder: 'Nova entrega (ex.: capítulo 2 da tese)', 'aria-label': 'Nova entrega' }),
     areaSelect('area', S.areas[0]?.id), el('input', { type: 'date', name: 'due', required: true, 'aria-label': 'Data de entrega' }), el('button', { class: 'btn', text: 'Criar' })),
   el('p', { class: 'meta', text: 'O agente divide cada entrega nova em passos na próxima noite. Podes corrigir os passos aqui.' }));
+}
+
+function areaSelectFor(d) {
+  const s = areaSelect('area', d.areaId);
+  s.addEventListener('change', (e) => update('deliveries', d.id, { areaId: e.target.value }));
+  return s;
 }
 
 function stepsEditor(d) {
